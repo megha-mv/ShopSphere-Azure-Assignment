@@ -1,0 +1,110 @@
+{
+  "products": [
+    {
+      "id": "p-100",
+      "name": "Wireless Headphones",
+      "description": "Comfortable over-ear headphones",
+      "price": 2499,
+      "imageUrl": "https://placehold.co/480x320?text=Headphones",
+      "stock": 20
+    },
+    {
+      "id": "p-101",
+      "name": "Smart Watch",
+      "description": "Everyday fitness and notification watch",
+      "price": 3999,
+      "imageUrl": "https://placehold.co/480x320?text=Smart+Watch",
+      "stock": 15
+    },
+    {
+      "id": "p-102",
+      "name": "Laptop Backpack",
+      "description": "Water-resistant everyday backpack",
+      "price": 1299,
+      "imageUrl": "https://placehold.co/480x320?text=Backpack",
+      "stock": 30
+    }
+  ],
+  "orders": [
+    {
+      "id": "ord-a3b40a44",
+      "items": [
+        {
+          "productId": "p-100",
+          "name": "Wireless Headphones",
+          "unitPrice": 2499,
+          "quantity": 1
+        }
+      ],
+      "total": 2499,
+      "status": "Completed",
+      "createdAt": "2026-12-27T09:53:37.072Z",
+      "completedAt": "2026-12-27T09:53:41.090Z"
+    },
+    {
+      "id": "ord-90f86615",
+      "items": [
+        {
+          "productId": "p-101",
+          "name": "Smart Watch",
+          "unitPrice": 3999,
+          "quantity": 1
+        }
+      ],
+      "total": 3999,
+      "status": "Completed",
+      "createdAt": "2026-12-27T09:53:16.423Z",
+      "completedAt": "2026-12-27T09:53:20.446Z"
+    },
+    {
+      "id": "ord-0cb2bddd",
+      "items": [
+        {
+          "productId": "p-102",
+          "name": "Laptop Backpack",
+          "unitPrice": 1299,
+          "quantity": 1
+        },
+        {
+          "productId": "p-101",
+          "name": "Smart Watch",
+          "unitPrice": 3999,
+          "quantity": 1
+        }
+      ],
+      "total": 5298,
+      "status": "Processing",
+      "createdAt": "2026-12-27T05:57:44.003Z"
+    },
+    {
+      "id": "ord-109cc343",
+      "items": [
+        {
+          "productId": "p-102",
+          "name": "Laptop Backpack",
+          "unitPrice": 1299,
+          "quantity": 1
+        }
+      ],
+      "total": 1299,
+      "status": "Completed",
+      "createdAt": "2026-12-23T07:23:55.596Z",
+      "completedAt": "2026-12-23T07:23:59.612Z"
+    },
+    {
+      "id": "ord-076e9c55",
+      "items": [
+        {
+          "productId": "p-100",
+          "name": "Wireless Headphones",
+          "unitPrice": 2499,
+          "quantity": 1
+        }
+      ],
+      "total": 2499,
+      "status": "Completed",
+      "createdAt": "2026-12-23T07:23:34.488Z",
+      "completedAt": "2026-12-23T07:23:38.502Z"
+    }
+  ]
+}

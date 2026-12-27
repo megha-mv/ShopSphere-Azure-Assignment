@@ -66,13 +66,42 @@ func start
 
 For a local queue-trigger test, start Azurite first and create a queue named `orders`. A queue message should contain JSON with an `orderId` property.
 
-## 5. Azure DevOps
-1. Sign in at https://dev.azure.com/.
-2. Create a private project named `ShopSphere`.
-3. Create/import this project into an Azure Repo.
-4. Create a pipeline from `pipelines/azure-pipelines.yml`.
-5. The build and test stages do not need an Azure subscription.
-6. The Azure deployment stage is intentionally disabled by default. Enable it only after creating an Azure Resource Manager service connection and an App Service.
+## 5. Azure DevOps – Repository and CI Pipeline
+
+The ShopSphere project is hosted in Azure DevOps Repos.
+
+Repository: ShopSphere
+Branch: main
+
+The YAML pipeline is available at:
+`pipelines/azure-pipelines.yml`
+
+### CI Pipeline implementation
+
+The pipeline performs the following steps:
+
+1. Checkout source code.
+2. Install Node.js.
+3. Install backend dependencies and run tests.
+4. Install frontend dependencies.
+5. Build the React + TypeScript frontend using Vite.
+6. Verify the generated `dist` directory.
+7. Publish the frontend build as an Azure DevOps artifact named `shopsphere-frontend`.
+
+### Pipeline execution evidence
+
+- Pipeline run: #14
+- Branch: main
+- Result: Successful
+- Published artifacts: 1
+- Frontend production build: Successful
+- Artifact downloaded and browser-tested successfully.
+
+### Deployment limitation
+
+The Azure App Service deployment stage is not included in the current pipeline because an Azure subscription and authorized Azure Resource Manager service connection were unavailable.
+
+The frontend artifact is published successfully and is ready for a future deployment configuration.
 
 ## 6. Terraform
 The `infrastructure/` directory contains an Azure resource template for a resource group, VNet, two subnets, App Service, Azure SQL, Storage, Log Analytics, Application Insights, Private Endpoint, and an alert rule.
