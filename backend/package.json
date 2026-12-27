@@ -8,6 +8,7 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@azure/storage-blob": "^12.34.0",
     "applicationinsights": "^3.6.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",

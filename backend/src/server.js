@@ -3,7 +3,9 @@ const cors = require("cors");
 const crypto = require("node:crypto");
 const path = require("node:path");
 const { getPool, sql } = require("./database");
+const { BlobServiceClient } = require("@azure/storage-blob");
 
+// Application Insights
 if (process.env.APPLICATIONINSIGHTS_CONNECTION_STRING) {
   try {
     const appInsights = require("applicationinsights");
@@ -20,6 +22,7 @@ const PORT = process.env.PORT || 4000;
 app.use(cors());
 app.use(express.json());
 
+// Application metrics
 const metrics = {
   requests: 0,
   totalResponseMs: 0,
@@ -69,6 +72,45 @@ function mapOrder(row) {
   };
 }
 
+// Upload order receipt to Azure Blob Storage.
+async function uploadOrderReceipt(order) {
+  const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
+
+  if (!connectionString) {
+    throw new Error("AZURE_STORAGE_CONNECTION_STRING is not configured");
+  }
+
+  const blobServiceClient =
+    BlobServiceClient.fromConnectionString(connectionString);
+
+  const containerClient =
+    blobServiceClient.getContainerClient("order-receipts");
+
+  const blobName = `${order.id}.json`;
+
+  const blockBlobClient = containerClient.getBlockBlobClient(blobName);
+
+  const receipt = {
+    orderId: order.id,
+    status: order.status,
+    total: order.total,
+    items: order.items,
+    createdAt: order.createdAt,
+  };
+
+  await blockBlobClient.uploadData(
+    Buffer.from(JSON.stringify(receipt, null, 2)),
+    {
+      blobHTTPHeaders: {
+        blobContentType: "application/json",
+      },
+    },
+  );
+
+  return blobName;
+}
+
+// Health check
 app.get("/api/health", (_req, res) => {
   res.json({
     status: "healthy",
@@ -280,6 +322,22 @@ app.post("/api/orders", async (req, res, next) => {
       createdAt: new Date().toISOString(),
     };
 
+    // Upload the order receipt to the private Blob container.
+    // A Blob upload failure does not cancel an order already saved in SQL.
+    try {
+      order.receiptBlobName = await uploadOrderReceipt(order);
+
+      console.log(
+        JSON.stringify({
+          event: "order.receipt.uploaded",
+          orderId: order.id,
+          blobName: order.receiptBlobName,
+        }),
+      );
+    } catch (blobError) {
+      console.error("Order receipt upload failed:", blobError.message);
+    }
+
     // Temporary completion simulation.
     // Azure Functions will replace this in a later step.
     setTimeout(async () => {
@@ -364,6 +422,7 @@ app.get("*", (req, res, next) => {
   });
 });
 
+// Global error handler.
 app.use((err, _req, res, _next) => {
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
