@@ -1,4 +1,4 @@
-const { getPool } = require("./database");
+const { getPool } = require("../src/database");
 
 async function testDatabase() {
   try {
