@@ -2,7 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const crypto = require("node:crypto");
 const path = require("node:path");
-const { readDb, writeDb } = require("./store");
+const { getPool, sql } = require("./database");
 
 if (process.env.APPLICATIONINSIGHTS_CONNECTION_STRING) {
   try {
@@ -16,17 +16,27 @@ if (process.env.APPLICATIONINSIGHTS_CONNECTION_STRING) {
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+
 app.use(cors());
 app.use(express.json());
 
-const metrics = { requests: 0, totalResponseMs: 0, errors: 0 };
+const metrics = {
+  requests: 0,
+  totalResponseMs: 0,
+  errors: 0,
+};
+
 app.use((req, res, next) => {
   const started = Date.now();
+
   res.on("finish", () => {
     const elapsed = Date.now() - started;
+
     metrics.requests += 1;
     metrics.totalResponseMs += elapsed;
+
     if (res.statusCode >= 400) metrics.errors += 1;
+
     console.log(
       JSON.stringify({
         level: "info",
@@ -38,86 +48,286 @@ app.use((req, res, next) => {
       }),
     );
   });
+
   next();
 });
 
-app.get("/api/health", (_req, res) =>
+function formatOrderId(id) {
+  return `ord-${String(id).replace(/-/g, "").slice(0, 8)}`;
+}
+
+function mapOrder(row) {
+  return {
+    id: formatOrderId(row.OrderId),
+    items: [],
+    total: Number(row.TotalAmount),
+    status: row.Status,
+    createdAt: new Date(row.CreatedAt).toISOString(),
+    ...(row.CompletedAt
+      ? { completedAt: new Date(row.CompletedAt).toISOString() }
+      : {}),
+  };
+}
+
+app.get("/api/health", (_req, res) => {
   res.json({
     status: "healthy",
     service: "shopsphere-api",
     timestamp: new Date().toISOString(),
-  }),
-);
-app.get("/api/products", (_req, res) => res.json(readDb().products));
-app.get("/api/orders", (_req, res) => res.json(readDb().orders));
+  });
+});
 
-app.post("/api/orders", (req, res) => {
-  const items = Array.isArray(req.body.items) ? req.body.items : [];
-  if (!items.length)
-    return res
-      .status(400)
-      .json({ error: "An order must contain at least one item." });
+// Get products from Azure SQL.
+app.get("/api/products", async (_req, res, next) => {
+  try {
+    const pool = await getPool();
 
-  const db = readDb();
-  const orderItems = [];
-  for (const requested of items) {
-    const product = db.products.find((p) => p.id === requested.productId);
-    const quantity = Number(requested.quantity);
-    if (
-      !product ||
-      !Number.isInteger(quantity) ||
-      quantity < 1 ||
-      quantity > product.stock
-    ) {
-      return res.status(400).json({
-        error: `Invalid product or quantity for ${requested.productId}.`,
-      });
+    const result = await pool.request().query(`
+      SELECT
+        ProductId,
+        Name,
+        Description,
+        UnitPrice,
+        ImageUrl,
+        StockQuantity
+      FROM dbo.Products
+      ORDER BY ProductId
+    `);
+
+    const products = result.recordset.map((p) => ({
+      id: p.ProductId,
+      name: p.Name,
+      description: p.Description,
+      price: Number(p.UnitPrice),
+      imageUrl: p.ImageUrl,
+      stock: p.StockQuantity,
+    }));
+
+    res.json(products);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Get orders and their items from Azure SQL.
+app.get("/api/orders", async (_req, res, next) => {
+  try {
+    const pool = await getPool();
+
+    const result = await pool.request().query(`
+      SELECT
+        o.OrderId,
+        o.Status,
+        o.TotalAmount,
+        o.CreatedAt,
+        o.CompletedAt,
+        oi.ProductId,
+        p.Name AS ProductName,
+        oi.UnitPrice,
+        oi.Quantity
+      FROM dbo.Orders o
+      LEFT JOIN dbo.OrderItems oi ON o.OrderId = oi.OrderId
+      LEFT JOIN dbo.Products p ON oi.ProductId = p.ProductId
+      ORDER BY o.CreatedAt DESC
+    `);
+
+    const orders = new Map();
+
+    for (const row of result.recordset) {
+      const key = String(row.OrderId);
+
+      if (!orders.has(key)) {
+        orders.set(key, mapOrder(row));
+      }
+
+      if (row.ProductId) {
+        orders.get(key).items.push({
+          productId: row.ProductId,
+          name: row.ProductName,
+          unitPrice: Number(row.UnitPrice),
+          quantity: row.Quantity,
+        });
+      }
     }
-    orderItems.push({
-      productId: product.id,
-      name: product.name,
-      unitPrice: product.price,
-      quantity,
+
+    res.json(Array.from(orders.values()));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Create an order using an Azure SQL transaction.
+app.post("/api/orders", async (req, res, next) => {
+  const requestedItems = Array.isArray(req.body.items) ? req.body.items : [];
+
+  if (!requestedItems.length) {
+    return res.status(400).json({
+      error: "An order must contain at least one item.",
     });
   }
 
-  const total = orderItems.reduce(
-    (sum, item) => sum + item.unitPrice * item.quantity,
-    0,
-  );
-  const order = {
-    id: `ord-${crypto.randomUUID().slice(0, 8)}`,
-    items: orderItems,
-    total,
-    status: "Processing",
-    createdAt: new Date().toISOString(),
-  };
-  db.orders.unshift(order);
-  writeDb(db);
+  const orderId = crypto.randomUUID();
+  let transaction;
+  let transactionStarted = false;
 
-  // Local asynchronous worker simulation. The Azure Functions queue-trigger sample is in /azure-functions.
-  setTimeout(() => {
-    const latest = readDb();
-    const target = latest.orders.find((o) => o.id === order.id);
-    if (target) {
-      target.status = "Completed";
-      target.completedAt = new Date().toISOString();
-      writeDb(latest);
-      console.log(
-        JSON.stringify({
-          event: "order.completed",
-          orderId: order.id,
-          total: order.total,
-        }),
-      );
+  try {
+    const pool = await getPool();
+
+    transaction = new sql.Transaction(pool);
+    await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+    transactionStarted = true;
+
+    const orderItems = [];
+
+    // Sort product IDs to reduce the risk of concurrent lock deadlocks.
+    const normalizedItems = requestedItems.map((requested) => ({
+      productId: String(requested.productId || ""),
+      quantity: Number(requested.quantity),
+    }));
+
+    const sortedItems = [...normalizedItems].sort((a, b) =>
+      a.productId.localeCompare(b.productId),
+    );
+
+    // Validate stock and reserve inventory inside the transaction.
+    const validatedItems = new Map();
+
+    for (const requested of sortedItems) {
+      if (
+        !requested.productId ||
+        !Number.isInteger(requested.quantity) ||
+        requested.quantity < 1
+      ) {
+        throw Object.assign(
+          new Error(`Invalid product or quantity for ${requested.productId}.`),
+          { statusCode: 400 },
+        );
+      }
+
+      const productResult = await new sql.Request(transaction).input(
+        "productId",
+        sql.NVarChar(50),
+        requested.productId,
+      ).query(`
+          SELECT ProductId, Name, UnitPrice, StockQuantity
+          FROM dbo.Products WITH (UPDLOCK, ROWLOCK)
+          WHERE ProductId = @productId
+        `);
+
+      const product = productResult.recordset[0];
+
+      if (!product || requested.quantity > product.StockQuantity) {
+        throw Object.assign(
+          new Error(`Invalid product or quantity for ${requested.productId}.`),
+          { statusCode: 400 },
+        );
+      }
+
+      await new sql.Request(transaction)
+        .input("productId", sql.NVarChar(50), requested.productId)
+        .input("quantity", sql.Int, requested.quantity).query(`
+          UPDATE dbo.Products
+          SET StockQuantity = StockQuantity - @quantity
+          WHERE ProductId = @productId
+        `);
+
+      validatedItems.set(requested.productId, {
+        productId: product.ProductId,
+        name: product.Name,
+        unitPrice: Number(product.UnitPrice),
+        quantity: requested.quantity,
+      });
     }
-  }, 4000);
 
-  res.status(201).json(order);
+    // Preserve the original cart order in the API response.
+    for (const requested of normalizedItems) {
+      orderItems.push(validatedItems.get(requested.productId));
+    }
+
+    const total = orderItems.reduce(
+      (sum, item) => sum + item.unitPrice * item.quantity,
+      0,
+    );
+
+    await new sql.Request(transaction)
+      .input("orderId", sql.UniqueIdentifier, orderId)
+      .input("total", sql.Decimal(12, 2), total).query(`
+        INSERT INTO dbo.Orders (OrderId, Status, TotalAmount)
+        VALUES (@orderId, 'Processing', @total)
+      `);
+
+    for (const item of orderItems) {
+      await new sql.Request(transaction)
+        .input("orderId", sql.UniqueIdentifier, orderId)
+        .input("productId", sql.NVarChar(50), item.productId)
+        .input("quantity", sql.Int, item.quantity)
+        .input("unitPrice", sql.Decimal(12, 2), item.unitPrice).query(`
+          INSERT INTO dbo.OrderItems
+            (OrderId, ProductId, Quantity, UnitPrice)
+          VALUES
+            (@orderId, @productId, @quantity, @unitPrice)
+        `);
+    }
+
+    await transaction.commit();
+    transactionStarted = false;
+
+    const order = {
+      id: formatOrderId(orderId),
+      items: orderItems,
+      total,
+      status: "Processing",
+      createdAt: new Date().toISOString(),
+    };
+
+    // Temporary completion simulation.
+    // Azure Functions will replace this in a later step.
+    setTimeout(async () => {
+      try {
+        const pool = await getPool();
+
+        await pool.request().input("orderId", sql.UniqueIdentifier, orderId)
+          .query(`
+            UPDATE dbo.Orders
+            SET Status = 'Completed',
+                CompletedAt = SYSUTCDATETIME()
+            WHERE OrderId = @orderId
+          `);
+
+        console.log(
+          JSON.stringify({
+            event: "order.completed",
+            orderId: order.id,
+            total: order.total,
+          }),
+        );
+      } catch (error) {
+        console.error("Order completion update failed:", error.message);
+      }
+    }, 4000);
+
+    return res.status(201).json(order);
+  } catch (error) {
+    if (transactionStarted && transaction) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Transaction rollback failed:", rollbackError.message);
+      }
+    }
+
+    if (error.statusCode === 400) {
+      return res.status(400).json({ error: error.message });
+    }
+
+    next(error);
+  }
 });
 
+// Application metrics.
 app.get("/metrics", (_req, res) => {
   const avg = metrics.requests ? metrics.totalResponseMs / metrics.requests : 0;
+
   res
     .type("text/plain")
     .send(
@@ -135,11 +345,11 @@ app.get("/metrics", (_req, res) => {
     );
 });
 
+// Serve the React frontend.
 const frontendPath = path.join(__dirname, "..", "public");
 
 app.use(express.static(frontendPath));
 
-// React single-page application fallback.
 app.get("*", (req, res, next) => {
   if (
     req.path === "/api" ||
@@ -159,7 +369,10 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: "Internal server error" });
 });
 
-app.listen(PORT, () =>
-  console.log(`ShopSphere API listening on http://localhost:${PORT}`),
-);
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`ShopSphere API listening on port ${PORT}`);
+  });
+}
+
 module.exports = app;
