@@ -9,7 +9,6 @@ pool:
 
 variables:
   nodeVersion: '20.x'
-  enableAzureDeploy: 'false'
 
 stages:
 - stage: BuildAndTest
@@ -25,21 +24,18 @@ stages:
         versionSpec: '$(nodeVersion)'
       displayName: Use Node.js
 
-    # Backend installation and tests
     - script: |
         cd backend
         npm install
         npm test
       displayName: Install and test backend
 
-    # Frontend build and verification
     - task: PowerShell@2
       displayName: Build frontend and verify dist
       inputs:
         targetType: 'inline'
         script: |
           $frontendPath = "$(Build.SourcesDirectory)\frontend"
-
           Write-Host "Frontend directory: $frontendPath"
 
           if (!(Test-Path $frontendPath)) {
@@ -50,14 +46,12 @@ stages:
 
           Write-Host "Installing frontend dependencies..."
           npm install
-
           if ($LASTEXITCODE -ne 0) {
             throw "Frontend npm install failed"
           }
 
           Write-Host "Building frontend..."
           npm run build
-
           if ($LASTEXITCODE -ne 0) {
             throw "Frontend build failed"
           }
@@ -65,7 +59,6 @@ stages:
           $distPath = Join-Path $frontendPath "dist"
 
           Write-Host "Checking frontend build output..."
-
           if (Test-Path $distPath) {
             Write-Host "SUCCESS: frontend dist folder exists."
             Get-ChildItem $distPath -Recurse
@@ -74,35 +67,9 @@ stages:
             throw "Frontend dist folder was not generated."
           }
 
-    # Publish frontend artifact
     - task: PublishBuildArtifacts@1
       displayName: Publish frontend artifact
       inputs:
         PathtoPublish: '$(Build.SourcesDirectory)\frontend\dist'
         ArtifactName: 'shopsphere-frontend'
         publishLocation: 'Container'
-
-# Azure deployment remains disabled until cloud resources and
-# an authorised Azure Resource Manager service connection exist.
-- stage: DeployToAzure
-  displayName: Deploy to Azure App Service
-  dependsOn: BuildAndTest
-  condition: and(succeeded(), eq(variables['enableAzureDeploy'], 'true'))
-  jobs:
-  - deployment: DeployWeb
-    displayName: Deploy ShopSphere frontend
-    environment: 'shopsphere-production'
-    strategy:
-      runOnce:
-        deploy:
-          steps:
-          - download: current
-            artifact: shopsphere-frontend
-
-          - task: AzureWebApp@1
-            displayName: Deploy ShopSphere frontend
-            inputs:
-              azureSubscription: '$(azureServiceConnection)'
-              appType: 'webAppLinux'
-              appName: '$(azureWebAppName)'
-              package: '$(Pipeline.Workspace)/shopsphere-frontend'
