@@ -36,9 +36,29 @@ stages:
         npm run build
       displayName: Build frontend
 
-    - task: PublishBuildArtifacts@1
+    - task: PowerShell@2
+      displayName: Verify frontend build output
       inputs:
-        PathtoPublish: 'frontend/dist'
+        targetType: 'inline'
+        script: |
+          Write-Host "Pipeline source directory: $(Build.SourcesDirectory)"
+          $distPath = "$(Build.SourcesDirectory)\frontend\dist"
+          Write-Host "Checking path: $distPath"
+
+          if (Test-Path $distPath) {
+            Write-Host "SUCCESS: frontend dist folder exists."
+            Get-ChildItem $distPath -Recurse
+          }
+          else {
+            Write-Error "ERROR: frontend dist folder was not created by the pipeline build."
+            Write-Host "Frontend directory contents:"
+            Get-ChildItem "$(Build.SourcesDirectory)\frontend" -Force
+            exit 1
+          }
+
+    - task: PublishBuildArtifacts@1
+      displayName: Publish frontend artifact
+      inputs:
+        PathtoPublish: '$(Build.SourcesDirectory)\frontend\dist'
         ArtifactName: 'shopsphere-frontend'
         publishLocation: 'Container'
-      displayName: Publish frontend artifact
