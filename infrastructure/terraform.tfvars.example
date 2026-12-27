@@ -1,0 +1,4 @@
+location = "centralindia"
+project = "shopsphere"
+sql_admin_login = "shopsphereadmin"
+# Never put a real password in this file or commit secrets.
