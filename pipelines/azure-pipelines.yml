@@ -5,7 +5,7 @@ trigger:
       - main
 
 pool:
-  vmImage: Default
+  name: Default
 
 variables:
   nodeVersion: '20.x'
@@ -17,6 +17,8 @@ stages:
   - job: Build
     displayName: Build application
     steps:
+    - checkout: self
+
     - task: NodeTool@0
       inputs:
         versionSpec: '$(nodeVersion)'
