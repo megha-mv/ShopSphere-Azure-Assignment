@@ -100,7 +100,7 @@ stages:
             artifact: shopsphere-frontend
 
           - task: AzureWebApp@1
-            displayName: Deploy frontend to Azure
+            displayName: Deploy ShopSphere frontend
             inputs:
               azureSubscription: '$(azureServiceConnection)'
               appType: 'webAppLinux'
