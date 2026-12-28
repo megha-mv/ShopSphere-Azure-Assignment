@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const { getPool, sql } = require("./database");
 const { BlobServiceClient } = require("@azure/storage-blob");
+const { QueueClient } = require("@azure/storage-queue");
 
 // Application Insights
 if (process.env.APPLICATIONINSIGHTS_CONNECTION_STRING) {
@@ -108,6 +109,36 @@ async function uploadOrderReceipt(order) {
   );
 
   return blobName;
+}
+
+// Send the original SQL order GUID to Azure Queue Storage.
+// The Functions Queue trigger expects Base64-encoded messages by default.
+async function enqueueOrder(orderId) {
+  const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
+
+  if (!connectionString) {
+    throw new Error("AZURE_STORAGE_CONNECTION_STRING is not configured");
+  }
+
+  const queueClient = QueueClient.fromConnectionString(
+    connectionString,
+    "order-processing",
+  );
+
+  await queueClient.createIfNotExists();
+
+  const message = JSON.stringify({ orderId });
+  const encodedMessage = Buffer.from(message, "utf8").toString("base64");
+
+  await queueClient.sendMessage(encodedMessage);
+
+  console.log(
+    JSON.stringify({
+      event: "order.queued",
+      orderId,
+      queueName: "order-processing",
+    }),
+  );
 }
 
 // Health check
@@ -338,31 +369,16 @@ app.post("/api/orders", async (req, res, next) => {
       console.error("Order receipt upload failed:", blobError.message);
     }
 
-    // Temporary completion simulation.
-    // Azure Functions will replace this in a later step.
-    setTimeout(async () => {
-      try {
-        const pool = await getPool();
-
-        await pool.request().input("orderId", sql.UniqueIdentifier, orderId)
-          .query(`
-            UPDATE dbo.Orders
-            SET Status = 'Completed',
-                CompletedAt = SYSUTCDATETIME()
-            WHERE OrderId = @orderId
-          `);
-
-        console.log(
-          JSON.stringify({
-            event: "order.completed",
-            orderId: order.id,
-            total: order.total,
-          }),
-        );
-      } catch (error) {
-        console.error("Order completion update failed:", error.message);
-      }
-    }, 4000);
+    // Queue the order for asynchronous processing by Azure Functions.
+    // The order remains Processing until the queue-triggered function updates SQL.
+    try {
+      await enqueueOrder(orderId);
+    } catch (queueError) {
+      // The SQL transaction has already committed, so do not pretend the order
+      // was rolled back. Log the failure for diagnosis; the order will remain
+      // Processing until it is successfully queued/reprocessed.
+      console.error("Order queue submission failed:", queueError.message);
+    }
 
     return res.status(201).json(order);
   } catch (error) {
